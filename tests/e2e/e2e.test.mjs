@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-process.env.AUTH_SECRET = 'e'.repeat(48); process.env.DATABASE_URL = 'x';
+process.env.AUTH_SECRET = 'e'.repeat(48); process.env.DATABASE_URL = 'x'; process.env.ADMIN_EMAIL = 'admin@b.co';
 const statements = readFileSync('db/schema.sql', 'utf8').split(/^-- next\s*$/m).map(s => s.trim()).filter(Boolean);
 const run = async (pg, list = statements) => { for (const s of list) await pg.query(s); };
 
@@ -26,36 +26,35 @@ await run(globalThis.__pg);
 const imp = p => import(new URL('../../' + p, import.meta.url).href);
 const auth = await imp('app/api/auth/route.js'), account = await imp('app/api/account/route.js'), ping = await imp('app/api/ping/route.js'),
   books = await imp('app/api/books/route.js'), one = await imp('app/api/books/[id]/route.js'), dec = await imp('app/api/decor/route.js'), fld = await imp('app/api/fields/route.js'),
-  stats = await imp('app/api/admin/stats/route.js'), users = await imp('app/api/admin/users/route.js'), user1 = await imp('app/api/admin/users/[id]/route.js'),
-  invites = await imp('app/api/admin/invites/route.js'), settings = await imp('app/api/admin/settings/route.js');
+  stats = await imp('app/api/admin/stats/route.js'), users = await imp('app/api/admin/users/route.js'), user1 = await imp('app/api/admin/users/[id]/route.js');
+const { seedAdmin, seedBooks } = await imp('scripts/seed.mjs'), { READ_BOOKS } = await imp('scripts/read-books.mjs');
 const rq = (url, method = 'GET', body, cookie, ip) => new Request('http://l' + url, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...(ip ? { 'x-forwarded-for': ip } : {}) }, body: body ? JSON.stringify(body) : undefined });
 const P = id => ({ params: Promise.resolve({ id: String(id) }) });
 const ck = r => r.headers.get('set-cookie').split(';')[0];
 const J = async r => r.json();
 let admin, ann, bob;
 
-test('first account becomes admin, then sign up is closed without an invite', async () => {
-  assert.equal((await J(await auth.GET(rq('/api/auth')))).hasUsers, false);
+test('the admin comes only from the seeder, and nobody can take the admin email through sign up', async () => {
   assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'a@b.co', password: 'short' }))).status, 400);
-  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'Admin@B.co', password: 'adminpassword1' })); assert.equal(r.status, 200); admin = ck(r);
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'Admin@B.co', password: 'adminpassword1' }))).status, 409, 'admin email is reserved');
+  await assert.rejects(() => seedAdmin(sql, { email: 'admin@b.co', books: false }), /ADMIN_PASSWORD/, 'needs a password to create the account');
+  const s1 = await seedAdmin(sql, { email: 'Admin@B.co', password: 'adminpassword1', books: false }); assert.equal(s1.created, true);
+  const s2 = await seedAdmin(sql, { email: 'admin@b.co', password: 'otherpassword99', books: false }); assert.equal(s2.created, false, 'second run keeps the existing account');
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'admin@b.co', password: 'otherpassword99' }))).status, 401, 'existing password is not overwritten');
+  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'admin@b.co', password: 'adminpassword1' })); assert.equal(r.status, 200); admin = ck(r);
   assert.equal((await J(await auth.GET(rq('/api/auth', 'GET', null, admin)))).role, 'admin');
-  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'x@y.co', password: 'friendpassword1' }))).status, 403);
 });
 
-test('admin invites work once, expire correctly, and open signup can be toggled', async () => {
-  assert.equal((await invites.POST(rq('/api/admin/invites', 'POST', { note: 'Ann' }))).status, 401);
-  const { code } = await J(await invites.POST(rq('/api/admin/invites', 'POST', { note: 'Ann', days: 3 }, admin)));
-  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12', invite: code })); assert.equal(r.status, 200); ann = ck(r);
-  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'eve@x.co', password: 'evepassword12', invite: code }, null, '1.1.1.1'))).status, 403, 'invite is single use');
-  const dup = await J(await invites.POST(rq('/api/admin/invites', 'POST', {}, admin)));
-  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12', invite: dup.code }))).status, 409, 'duplicate email');
-  assert.equal((await sql.query('SELECT used_at FROM invites WHERE code = $1', [dup.code]))[0].used_at, null, 'invite released after failed signup');
-  await sql.query("UPDATE invites SET expires_at = now() - interval '1 day' WHERE code = $1", [dup.code]);
-  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'z@x.co', password: 'zzpassword123', invite: dup.code }, null, '2.2.2.2'))).status, 403, 'expired invite');
-  assert.equal((await settings.PUT(rq('/api/admin/settings', 'PUT', { open_signup: true }, admin))).status, 200);
+test('anyone can sign up without an invite, and nobody else can become admin', async () => {
+  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12' })); assert.equal(r.status, 200); ann = ck(r);
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12' }))).status, 409, 'duplicate email');
   const b = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'bob@x.co', password: 'bobpassword12' })); assert.equal(b.status, 200); bob = ck(b);
-  await settings.PUT(rq('/api/admin/settings', 'PUT', { open_signup: false }, admin));
-  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'c@x.co', password: 'cpassword1234' }))).status, 403);
+  assert.equal((await J(await auth.GET(rq('/api/auth', 'GET', null, ann)))).role, 'user');
+  const annId = (await sql.query("SELECT id FROM users WHERE email = 'ann@x.co'"))[0].id;
+  assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'make_admin' }, admin), P(annId))).status, 400, 'admin cannot be handed out');
+  await sql.query("UPDATE users SET role = 'admin' WHERE id = $1", [annId]); // even a tampered database row gives no admin rights
+  assert.equal((await J(await auth.GET(rq('/api/auth', 'GET', null, ann)))).role, 'user');
+  assert.equal((await users.GET(rq('/api/admin/users', 'GET', null, ann))).status, 403);
 });
 
 test('every user has a private library', async () => {
@@ -98,11 +97,11 @@ test('password change signs other devices out, reset forces a change, disable bl
   await user1.PATCH(rq('/x', 'PATCH', { action: 'enable' }, admin), P(annId));
 });
 
-test('admin guards: regular users are refused, last admin and self cannot be removed', async () => {
-  for (const [m, rt] of [[stats.GET, '/api/admin/stats'], [users.GET, '/api/admin/users'], [invites.GET, '/api/admin/invites']]) assert.equal((await m(rq(rt, 'GET', null, bob))).status, 403);
+test('admin guards: regular users are refused, the admin account cannot be disabled or deleted', async () => {
+  for (const [m, rt] of [[stats.GET, '/api/admin/stats'], [users.GET, '/api/admin/users']]) assert.equal((await m(rq(rt, 'GET', null, bob))).status, 403);
   const adminId = (await sql.query("SELECT id FROM users WHERE email = 'admin@b.co'"))[0].id;
   assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'disable' }, admin), P(adminId))).status, 400);
-  assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'remove_admin' }, admin), P(adminId))).status, 400, 'last admin');
+  assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'remove_admin' }, admin), P(adminId))).status, 400, 'admin role is fixed');
   assert.equal((await user1.DELETE(rq('/x', 'DELETE', null, admin), P(adminId))).status, 400);
   assert.equal((await account.DELETE(rq('/api/account', 'DELETE', { password: 'adminpassword1' }, admin))).status, 409);
 });
@@ -139,4 +138,16 @@ test('poster design is saved and a picture can be swapped back to a design', asy
   row = await get(); assert.equal(row.design, 1); assert.equal(row.img, null);
   assert.equal((await dec.POST(rq('/d', 'POST', { id: 'p2', kind: 'poster', x: 1, y: 1, design: 9 }, admin))).status, 400);
   assert.equal((await dec.POST(rq('/d', 'POST', { id: 'g1', kind: 'gramophone', x: 1, y: 1 }, admin))).status, 200);
+});
+
+test('the reading list is imported once into the admin bookshelf only', async () => {
+  const adminId = (await sql.query("SELECT id FROM users WHERE email = 'admin@b.co'"))[0].id;
+  assert.equal(await seedBooks(sql, adminId), READ_BOOKS.length);
+  assert.equal(await seedBooks(sql, adminId), 0, 'second run adds nothing');
+  const mine = await J(await books.GET(rq('/api/books', 'GET', null, admin)));
+  assert.equal(mine.length, READ_BOOKS.length); assert.ok(mine.every(b => b.status === 'finished'));
+  assert.equal(mine[0].title, READ_BOOKS[0][0], 'reading order kept'); assert.equal(mine.at(-1).title, READ_BOOKS.at(-1)[0]);
+  assert.ok(mine.some(b => /[\u0B80-\u0BFF]/.test(b.title)), 'Tamil titles stored');
+  const carl = ck(await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'carl@x.co', password: 'carlpassword12' })));
+  assert.equal((await J(await books.GET(rq('/api/books', 'GET', null, carl)))).length, 0, 'other users do not get the list');
 });

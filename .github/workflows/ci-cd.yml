@@ -51,6 +51,11 @@ jobs:
           vercel link --yes --project "$APP_NAME" --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
           vercel deploy --prod --yes --token "$VERCEL_TOKEN" | tee url.txt
           echo "URL=$(tail -1 url.txt)" >> "$GITHUB_ENV"
+      - name: Create the admin account and import the reading list
+        env: { ADMIN_PASSWORD: "${{ secrets.ADMIN_PASSWORD }}" }
+        run: |
+          npm ci
+          node scripts/seed-admin.mjs | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Smoke test
         env:
           BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}

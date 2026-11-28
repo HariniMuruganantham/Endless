@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 const walk = d => readdirSync(d).flatMap(f => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
-test('/admin page is gated on the server by role', () => {
+test('/admin page is gated on the server by the admin email', () => {
   const src = readFileSync('app/admin/layout.js', 'utf8');
-  assert.match(src, /role !== 'admin'/);
+  assert.match(src, /isAdminEmail\(u\.email\)/);
   assert.match(src, /redirect\(/);
 });
 test('every admin API route requires getAdmin', () => {
   const routes = walk('app/api/admin').filter(f => f.endsWith('route.js'));
-  assert.ok(routes.length >= 5);
+  assert.ok(routes.length >= 3);
   for (const f of routes) {
     const src = readFileSync(f, 'utf8');
     assert.match(src, /getAdmin/, `${f} must use getAdmin`);

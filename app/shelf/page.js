@@ -3,7 +3,8 @@ import './shelf.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFS, DIM, KINDS, decor } from '@/lib/decor';
 import { api } from '@/lib/api';
-const W = 900, ROW = 330, PL = 22;
+import { ROW, SIDE, fit } from '@/lib/shelf-layout';
+const PL = 22;
 const COLORS = ['#1f5f5b', '#b3592a', '#2f4f87', '#6b2a7a', '#d08fb0', '#d9953a', '#2a7a56', '#8e7bc4', '#8fae84', '#b8304a', '#7a4a35', '#3a7fb8', '#d9b46a', '#4a4a6a'];
 const SWT = ['#1f5f5b', '#b3592a', '#2f4f87', '#6b2a7a', '#d08fb0', '#d9953a', '#2a7a56', '#8e7bc4', '#b8304a', '#2b2b30'];
 const hh = id => (id * 2654435761) % 1000 / 1000;
@@ -12,7 +13,7 @@ const dims = b => {
   const m = b.layout?.mode || 'spine', p = b.pages || 300, r = hh(b.id);
   return m === 'flat' ? { w: 190 + r * 50, h: Math.min(54, 28 + p / 28) } : m === 'front' ? { w: 150, h: 215 + r * 30 } : { w: Math.min(78, Math.max(40, 30 + p / 9)), h: 165 + r * 95 };
 };
-const ddims = d => (d.kind === 'lights' ? { w: 300 * d.size, h: 44 } : { w: DIM[d.kind][0] * d.size, h: DIM[d.kind][1] * d.size });
+const ddims = (d, W) => (d.kind === 'lights' ? { w: W, h: 44 } : { w: DIM[d.kind][0] * d.size, h: DIM[d.kind][1] * d.size });
 const bookBg = (b, m) => {
   const col = b.color || COLORS[b.id % COLORS.length], band = 'rgba(246,236,208,.35)';
   if (m === 'spine' && b.spine_data) return `url(${b.spine_data}) center/cover`;
@@ -26,23 +27,28 @@ const shrink = (f, max, cb) => {
 };
 
 export default function Shelf() {
-  const [books, setBooks] = useState([]), [deco, setDeco] = useState([]), [sel, setSel] = useState(null), [drag, setDrag] = useState(null), [scale, setScale] = useState(1), [ask, setAsk] = useState(null);
-  const fi = useRef(), fs = useRef(), fp = useRef();
+  const [books, setBooks] = useState([]), [deco, setDeco] = useState([]), [sel, setSel] = useState(null), [drag, setDrag] = useState(null), [view, setView] = useState(null), [ask, setAsk] = useState(null);
+  const fi = useRef(), fs = useRef(), fp = useRef(), pal = useRef();
   useEffect(() => {
     api('/api/books').then(b => setBooks(b.filter(x => x.status === 'finished'))); api('/api/decor').then(setDeco);
-    const fit = () => setScale(Math.min(1, (window.innerWidth - 16) / (W + 28)));
-    fit(); window.addEventListener('resize', fit); return () => window.removeEventListener('resize', fit);
+    const measure = () => { // size the shelf to this screen: 3-4 rows visible, never wider than the screen
+      const head = document.querySelector('.top')?.offsetHeight || 60, bar = pal.current?.offsetHeight || 66;
+      setView(fit({ vw: document.documentElement.clientWidth - 16, vh: window.innerHeight, chrome: head + bar + 28 }));
+    };
+    measure(); window.addEventListener('resize', measure); window.addEventListener('orientationchange', measure);
+    return () => { window.removeEventListener('resize', measure); window.removeEventListener('orientationchange', measure); };
   }, []);
+  const scale = view?.scale ?? 1, W = view?.W ?? 900;
   const items = useMemo(() => {
     let x = 12, row = 0;
     const out = books.map(b => {
       const d = dims(b); let p = b.layout || {};
       if (p.x == null) { if (x + d.w > W - 12) { x = 12; row++; } p = { ...p, x, y: base(row) }; x += d.w + 2; }
-      return { key: 'b' + b.id, kind: 'book', b, ...d, x: p.x, y: p.y, z: p.mode === 'flat' ? 3 : 2 };
+      return { key: 'b' + b.id, kind: 'book', b, ...d, x: Math.max(0, Math.min(p.x, W - d.w)), y: p.y, z: p.mode === 'flat' ? 3 : 2 };
     });
-    deco.forEach(d => out.push({ key: 'd' + d.id, kind: 'decor', d, ...ddims(d), x: d.x, y: d.y, z: d.z }));
+    deco.forEach(d => { const m = ddims(d, W); out.push({ key: 'd' + d.id, kind: 'decor', d, ...m, x: Math.max(0, Math.min(d.x, W - m.w)), y: d.y, z: d.z }); });
     return out;
-  }, [books, deco]);
+  }, [books, deco, W]);
   const rows = Math.max(3, Math.ceil((Math.max(0, ...items.map(i => i.y)) + 40) / ROW) + 1), H = rows * ROW;
   const cur = items.find(i => i.key === sel);
 
@@ -67,7 +73,7 @@ export default function Shelf() {
     setDrag(null);
   };
   const addDecor = kind => {
-    const id = Date.now().toString(36), d = kind === 'lights' ? { id, kind, x: 0, y: 70, z: 1, size: 3 } : { id, kind, x: 40 + Math.random() * 500, y: base(0), z: 10, size: 1 };
+    const id = Date.now().toString(36), d = kind === 'lights' ? { id, kind, x: 0, y: 70, z: 1, size: 3 } : { id, kind, x: 40 + Math.random() * Math.max(40, W - 220), y: base(0), z: 10, size: 1 };
     setDeco(ds => [...ds, d]); api('/api/decor', 'POST', d);
   };
   const removeBook = b => setAsk({ msg: `Remove "${b.title}" from your library?`, go: async () => { await api('/api/books/' + b.id, 'DELETE'); setBooks(bs => bs.filter(x => x.id !== b.id)); setSel(null); } });
@@ -77,12 +83,12 @@ export default function Shelf() {
   return (
     <div id="shelf">
       <div dangerouslySetInnerHTML={{ __html: DEFS }} />
-      <div className="pal" aria-label="Add decorations">
+      <div className="pal" ref={pal} aria-label="Add decorations">
         {KINDS.map(k => <button key={k} title={k} aria-label={`Add ${k}`} onClick={() => addDecor(k)}>{k === 'lights' ? '✨' : <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: decor(k, 0) }} />}</button>)}
       </div>
       {books.length === 0 && <p style={{ textAlign: 'center' }}>Your shelf is empty. Finish a book on the To be read page and it will land here.</p>}
-      <div style={{ height: (H + 22) * scale, width: (W + 28) * scale, margin: '0 auto' }}>
-        <div className="case" style={{ width: W + 28, height: H + 22, transform: `scale(${scale})` }} onPointerDown={e => e.target === e.currentTarget && setSel(null)}>
+      {view && <div style={{ height: (H + 22) * scale, width: (W + SIDE) * scale, margin: '0 auto' }}>
+        <div className="case" style={{ width: W + SIDE, height: H + 22, transform: `scale(${scale})` }} onPointerDown={e => e.target === e.currentTarget && setSel(null)}>
           {Array.from({ length: rows }, (_, r) => <div key={r} className="plank" style={{ top: base(r) }} />)}
           {items.map(it => {
             const p = drag?.key === it.key ? drag : it, b = it.b;
@@ -94,11 +100,11 @@ export default function Shelf() {
                   ? <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: decor(it.d.kind, it.w, it.d) }} />
                   : m === 'flat' && b.spine_data
                     ? <div className="bk flat" style={{ position: 'relative', background: '#222' }}><div style={{ position: 'absolute', left: '50%', top: '50%', width: it.h, height: it.w, transform: 'translate(-50%,-50%) rotate(-90deg)', background: `url(${b.spine_data}) center/cover` }} /></div>
-                  : <div className={`bk ${m}`} style={{ background: bookBg(b, m), fontSize: m === 'spine' ? Math.max(11, Math.min(15, it.w * 0.28)) : undefined }}>{img ? null : b.title}</div>}
+                  : <div className={`bk ${m}`} style={{ background: bookBg(b, m), fontSize: m === 'spine' ? Math.min(18, Math.max(12, 9 / scale), it.w * 0.42) : m === 'flat' ? Math.min(20, Math.max(13, 9 / scale)) : Math.min(20, Math.max(14, 9.5 / scale)) }}>{img ? null : b.title}</div>}
               </div>);
           })}
         </div>
-      </div>
+      </div>}
       {cur && (
         <div className="dock">
           {cur.kind === 'book' ? <>

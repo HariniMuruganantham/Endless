@@ -1,0 +1,20 @@
+name: Seed admin
+on: workflow_dispatch
+permissions: { contents: read }
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    env:
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_ORG_ID: ${{ secrets.NEON_ORG_ID }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+      REPO: ${{ github.event.repository.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - name: Create the admin account and import the reading list
+        run: |
+          export APP_NAME="$(echo "$REPO" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+          node scripts/seed-admin.mjs | tee -a "$GITHUB_STEP_SUMMARY"
