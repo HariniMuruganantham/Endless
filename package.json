@@ -12,7 +12,7 @@
     "reset-password": "node scripts/reset-password.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "0.10.4",
+    "@neondatabase/serverless": "1.2.1",
     "next": "16.4.6",
     "react": "18.3.1",
     "react-dom": "18.3.1"
