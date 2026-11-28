@@ -1,0 +1,27 @@
+{
+  "name": "my-library",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "node scripts/migrate.mjs && next build",
+    "start": "next start",
+    "migrate": "node scripts/migrate.mjs",
+    "audit": "npm audit --audit-level=high",
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "node --import ./tests/e2e/register.mjs --test tests/e2e/e2e.test.mjs",
+    "reset-password": "node scripts/reset-password.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "0.10.4",
+    "next": "16.4.6",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0"
+  }
+}

@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+process.env.AUTH_SECRET = 'e'.repeat(48); process.env.DATABASE_URL = 'x';
+const statements = readFileSync('db/schema.sql', 'utf8').split(/^-- next\s*$/m).map(s => s.trim()).filter(Boolean);
+const run = async (pg, list = statements) => { for (const s of list) await pg.query(s); };
+
+test('migration upgrades a single owner database and is repeatable', async () => {
+  const old = new PGlite();
+  await old.exec(`CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, pw TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE books (id SERIAL PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'tbr');
+    CREATE TABLE decor (id TEXT PRIMARY KEY, kind TEXT NOT NULL, x REAL, y REAL);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value JSONB NOT NULL);
+    INSERT INTO users (email, pw) VALUES ('owner@x.co','h'); INSERT INTO books (title) VALUES ('Old book'); INSERT INTO decor VALUES ('d1','frame',1,1);
+    INSERT INTO settings VALUES ('fields','[{"id":"a","label":"Mood"}]');`);
+  await run(old); await run(old);
+  assert.equal((await old.query("SELECT role FROM users")).rows[0].role, 'admin');
+  assert.equal((await old.query("SELECT user_id FROM books")).rows[0].user_id, 1);
+  assert.equal((await old.query("SELECT user_id FROM decor")).rows[0].user_id, 1);
+  assert.equal((await old.query("SELECT value FROM user_settings WHERE user_id = 1")).rows[0].value[0].label, 'Mood');
+});
+
+const { neon } = await import('@neondatabase/serverless'); const sql = neon();
+await run(globalThis.__pg);
+const imp = p => import(new URL('../../' + p, import.meta.url).href);
+const auth = await imp('app/api/auth/route.js'), account = await imp('app/api/account/route.js'), ping = await imp('app/api/ping/route.js'),
+  books = await imp('app/api/books/route.js'), one = await imp('app/api/books/[id]/route.js'), dec = await imp('app/api/decor/route.js'), fld = await imp('app/api/fields/route.js'),
+  stats = await imp('app/api/admin/stats/route.js'), users = await imp('app/api/admin/users/route.js'), user1 = await imp('app/api/admin/users/[id]/route.js'),
+  invites = await imp('app/api/admin/invites/route.js'), settings = await imp('app/api/admin/settings/route.js');
+const rq = (url, method = 'GET', body, cookie, ip) => new Request('http://l' + url, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...(ip ? { 'x-forwarded-for': ip } : {}) }, body: body ? JSON.stringify(body) : undefined });
+const P = id => ({ params: Promise.resolve({ id: String(id) }) });
+const ck = r => r.headers.get('set-cookie').split(';')[0];
+const J = async r => r.json();
+let admin, ann, bob;
+
+test('first account becomes admin, then sign up is closed without an invite', async () => {
+  assert.equal((await J(await auth.GET(rq('/api/auth')))).hasUsers, false);
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'a@b.co', password: 'short' }))).status, 400);
+  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'Admin@B.co', password: 'adminpassword1' })); assert.equal(r.status, 200); admin = ck(r);
+  assert.equal((await J(await auth.GET(rq('/api/auth', 'GET', null, admin)))).role, 'admin');
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'x@y.co', password: 'friendpassword1' }))).status, 403);
+});
+
+test('admin invites work once, expire correctly, and open signup can be toggled', async () => {
+  assert.equal((await invites.POST(rq('/api/admin/invites', 'POST', { note: 'Ann' }))).status, 401);
+  const { code } = await J(await invites.POST(rq('/api/admin/invites', 'POST', { note: 'Ann', days: 3 }, admin)));
+  const r = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12', invite: code })); assert.equal(r.status, 200); ann = ck(r);
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'eve@x.co', password: 'evepassword12', invite: code }, null, '1.1.1.1'))).status, 403, 'invite is single use');
+  const dup = await J(await invites.POST(rq('/api/admin/invites', 'POST', {}, admin)));
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'ann@x.co', password: 'annpassword12', invite: dup.code }))).status, 409, 'duplicate email');
+  assert.equal((await sql.query('SELECT used_at FROM invites WHERE code = $1', [dup.code]))[0].used_at, null, 'invite released after failed signup');
+  await sql.query("UPDATE invites SET expires_at = now() - interval '1 day' WHERE code = $1", [dup.code]);
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'z@x.co', password: 'zzpassword123', invite: dup.code }, null, '2.2.2.2'))).status, 403, 'expired invite');
+  assert.equal((await settings.PUT(rq('/api/admin/settings', 'PUT', { open_signup: true }, admin))).status, 200);
+  const b = await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'bob@x.co', password: 'bobpassword12' })); assert.equal(b.status, 200); bob = ck(b);
+  await settings.PUT(rq('/api/admin/settings', 'PUT', { open_signup: false }, admin));
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'c@x.co', password: 'cpassword1234' }))).status, 403);
+});
+
+test('every user has a private library', async () => {
+  const mine = await J(await books.POST(rq('/api/books', 'POST', { title: 'Annbook', pages: 100 }, ann)));
+  await one.PATCH(rq('/x', 'PATCH', { status: 'finished', rating: 5, review: 'Loved it', color: '#112233' }, ann), P(mine.id));
+  assert.equal((await J(await books.GET(rq('/api/books', 'GET', null, bob)))).length, 0, 'bob sees nothing of anns');
+  assert.equal((await one.PATCH(rq('/x', 'PATCH', { title: 'hacked' }, bob), P(mine.id))).status, 404, 'bob cannot edit anns book');
+  await one.DELETE(rq('/x', 'DELETE', null, bob), P(mine.id));
+  assert.equal((await J(await books.GET(rq('/api/books', 'GET', null, ann)))).length, 1, 'bob cannot delete anns book');
+  assert.equal((await books.GET(rq('/api/books'))).status, 401);
+  await dec.POST(rq('/d', 'POST', { id: 'same1', kind: 'frame', x: 1, y: 2, img: 'data:image/jpeg;base64,AAAA' }, ann));
+  await dec.POST(rq('/d', 'POST', { id: 'same1', kind: 'candle', x: 5, y: 6 }, bob));
+  assert.equal((await J(await dec.GET(rq('/d', 'GET', null, ann))))[0].kind, 'frame', 'same decor id in two accounts does not collide');
+  await fld.PUT(rq('/f', 'PUT', [{ id: 'a1', label: 'Mood' }], ann));
+  assert.equal((await J(await fld.GET(rq('/f', 'GET', null, bob)))).length, 0);
+});
+
+test('quotas protect the free database', async () => {
+  await sql.query("UPDATE books SET cover_data = repeat('A', 26000000) WHERE user_id = (SELECT id FROM users WHERE email = 'ann@x.co')");
+  const b = await J(await books.POST(rq('/api/books', 'POST', { title: 'Two' }, ann)));
+  assert.equal((await one.PATCH(rq('/x', 'PATCH', { spine_data: 'data:image/jpeg;base64,' + 'A'.repeat(390000) }, ann), P(b.id))).status, 413);
+  await sql.query("UPDATE books SET cover_data = NULL");
+});
+
+test('password change signs other devices out, reset forces a change, disable blocks access', async () => {
+  const dev2 = ck(await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'ann@x.co', password: 'annpassword12' })));
+  assert.equal((await account.POST(rq('/api/account', 'POST', { current: 'wrong', next: 'newpassword123' }, ann))).status, 401);
+  const r = await account.POST(rq('/api/account', 'POST', { current: 'annpassword12', next: 'newpassword123' }, ann)); assert.equal(r.status, 200); const fresh = ck(r);
+  assert.equal((await books.GET(rq('/api/books', 'GET', null, dev2))).status, 401, 'old session is dead');
+  assert.equal((await books.GET(rq('/api/books', 'GET', null, fresh))).status, 200);
+  const annId = (await sql.query("SELECT id FROM users WHERE email = 'ann@x.co'"))[0].id;
+  const { temp } = await J(await user1.PATCH(rq('/x', 'PATCH', { action: 'reset_password' }, admin), P(annId)));
+  assert.equal((await books.GET(rq('/api/books', 'GET', null, fresh))).status, 401, 'reset signs everyone out');
+  const l = await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'ann@x.co', password: temp })); assert.equal((await J(l)).mustChange, true);
+  const tmpCk = ck(l);
+  const blockedRes = await books.GET(rq('/api/books', 'GET', null, tmpCk)); assert.equal(blockedRes.status, 403);
+  assert.equal((await account.POST(rq('/api/account', 'POST', { current: temp, next: 'finalpassword12' }, tmpCk))).status, 200);
+  await user1.PATCH(rq('/x', 'PATCH', { action: 'disable' }, admin), P(annId));
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'ann@x.co', password: 'finalpassword12' }))).status, 403);
+  await user1.PATCH(rq('/x', 'PATCH', { action: 'enable' }, admin), P(annId));
+});
+
+test('admin guards: regular users are refused, last admin and self cannot be removed', async () => {
+  for (const [m, rt] of [[stats.GET, '/api/admin/stats'], [users.GET, '/api/admin/users'], [invites.GET, '/api/admin/invites']]) assert.equal((await m(rq(rt, 'GET', null, bob))).status, 403);
+  const adminId = (await sql.query("SELECT id FROM users WHERE email = 'admin@b.co'"))[0].id;
+  assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'disable' }, admin), P(adminId))).status, 400);
+  assert.equal((await user1.PATCH(rq('/x', 'PATCH', { action: 'remove_admin' }, admin), P(adminId))).status, 400, 'last admin');
+  assert.equal((await user1.DELETE(rq('/x', 'DELETE', null, admin), P(adminId))).status, 400);
+  assert.equal((await account.DELETE(rq('/api/account', 'DELETE', { password: 'adminpassword1' }, admin))).status, 409);
+});
+
+test('insights count users, activity, content and failed logins', async () => {
+  await ping.POST(rq('/api/ping', 'POST', null, bob)); await ping.POST(rq('/api/ping', 'POST', null, bob));
+  for (let i = 0; i < 5; i++) await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'bob@x.co', password: 'nopenopenope' }, null, '8.8.8.8'));
+  assert.equal((await auth.POST(rq('/api/auth', 'POST', { action: 'login', email: 'bob@x.co', password: 'bobpassword12' }, null, '8.8.8.8'))).status, 429, 'lockout');
+  const s = await J(await stats.GET(rq('/api/admin/stats', 'GET', null, admin)));
+  assert.equal(s.users.total, 3); assert.equal(s.users.admins, 1); assert.equal(s.users.new7, 3);
+  assert.ok(s.books.total >= 1 && s.books.finished === 1 && s.books.reviews === 1);
+  assert.equal(s.series.length, 30); assert.equal(s.series.at(-1).sessions, 1, 'session events are de-duplicated');
+  assert.ok(s.series.at(-1).failed >= 5 && s.security.failed24 >= 5 && s.security.locked >= 1);
+  assert.ok(s.dbBytes > 0 && s.decor.length >= 1);
+  const list = await J(await users.GET(rq('/api/admin/users', 'GET', null, admin)));
+  assert.equal(list.length, 3); assert.ok(!JSON.stringify(list).includes('Loved it'), 'admin list never contains reviews');
+  assert.ok(!JSON.stringify(list).includes('pw'), 'no password hashes in the list');
+});
+
+test('deleting an account removes its data, export returns it first', async () => {
+  const ex = await J(await account.GET(rq('/api/account?export=1', 'GET', null, bob)));
+  assert.equal(ex.account.email, 'bob@x.co');
+  assert.equal((await account.DELETE(rq('/api/account', 'DELETE', { password: 'wrong' }, bob))).status, 401);
+  assert.equal((await account.DELETE(rq('/api/account', 'DELETE', { password: 'bobpassword12' }, bob))).status, 200);
+  assert.equal((await sql.query("SELECT count(*)::int n FROM decor d JOIN users u ON u.id = d.user_id WHERE u.email = 'bob@x.co'"))[0].n, 0);
+  assert.equal((await sql.query("SELECT count(*)::int n FROM users WHERE email = 'bob@x.co'"))[0].n, 0);
+});
+
+test('poster design is saved and a picture can be swapped back to a design', async () => {
+  await dec.POST(rq('/d', 'POST', { id: 'p1', kind: 'poster', x: 5, y: 9, design: 3, img: 'data:image/jpeg;base64,AAAA' }, admin));
+  const get = async () => (await J(await dec.GET(rq('/d', 'GET', null, admin)))).find(d => d.id === 'p1');
+  let row = await get(); assert.equal(row.design, 3); assert.ok(row.img);
+  await dec.POST(rq('/d', 'POST', { id: 'p1', kind: 'poster', x: 5, y: 9, design: 1, img: null }, admin));
+  row = await get(); assert.equal(row.design, 1); assert.equal(row.img, null);
+  assert.equal((await dec.POST(rq('/d', 'POST', { id: 'p2', kind: 'poster', x: 1, y: 1, design: 9 }, admin))).status, 400);
+  assert.equal((await dec.POST(rq('/d', 'POST', { id: 'g1', kind: 'gramophone', x: 1, y: 1 }, admin))).status, 200);
+});
