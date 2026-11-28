@@ -151,3 +151,19 @@ test('the reading list is imported once into the admin bookshelf only', async ()
   const carl = ck(await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'carl@x.co', password: 'carlpassword12' })));
   assert.equal((await J(await books.GET(rq('/api/books', 'GET', null, carl)))).length, 0, 'other users do not get the list');
 });
+
+test('shelf positions are saved in bulk, only for your own books, and validated', async () => {
+  const lay = await imp('app/api/books/layout/route.js');
+  const mine = await J(await books.GET(rq('/api/books', 'GET', null, admin)));
+  const [a, b] = mine, post = (items, who) => lay.POST(rq('/api/books/layout', 'POST', { items }, who));
+  assert.equal((await post([{ id: a.id, layout: { mode: 'spine', x: 8, y: 308 } }, { id: b.id, layout: { mode: 'flat', x: 60, y: 308, t: 1790000000000 } }], admin)).status, 200);
+  const after = await J(await books.GET(rq('/api/books', 'GET', null, admin)));
+  assert.deepEqual(after.find(x => x.id === a.id).layout, { mode: 'spine', x: 8, y: 308 });
+  assert.deepEqual(after.find(x => x.id === b.id).layout, { mode: 'flat', x: 60, y: 308, t: 1790000000000 });
+  const dan = ck(await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'dan@x.co', password: 'danpassword12' })));
+  assert.equal((await post([{ id: a.id, layout: { mode: 'spine', x: 500, y: 308 } }], dan)).status, 200, 'accepted but changes nothing of mine');
+  assert.equal((await J(await books.GET(rq('/api/books', 'GET', null, admin)))).find(x => x.id === a.id).layout.x, 8, "another user cannot move my books");
+  assert.equal((await post([{ id: a.id, layout: { mode: 'bad', x: 1, y: 2 } }], admin)).status, 400);
+  assert.equal((await post('nope', admin)).status, 400);
+  assert.equal((await lay.POST(rq('/api/books/layout', 'POST', { items: [] }))).status, 401, 'needs a session');
+});
