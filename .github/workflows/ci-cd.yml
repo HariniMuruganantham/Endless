@@ -34,17 +34,21 @@ jobs:
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_ORG_ID: ${{ secrets.NEON_ORG_ID }}
       VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
+      - name: Name the projects after the repository (lowercase)
+        env: { REPO: "${{ github.event.repository.name }}" }
+        run: echo "APP_NAME=$(echo "$REPO" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')" >> "$GITHUB_ENV"
       - name: Provision Vercel project, Neon database and secrets
         run: node scripts/bootstrap.mjs
       - name: Deploy (the build also migrates the schema)
         run: |
           npm install -g vercel@latest
-          vercel link --yes --project my-library --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
+          vercel link --yes --project "$APP_NAME" --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
           vercel deploy --prod --yes --token "$VERCEL_TOKEN" | tee url.txt
           echo "URL=$(tail -1 url.txt)" >> "$GITHUB_ENV"
       - name: Smoke test

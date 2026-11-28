@@ -22,7 +22,7 @@ No AI is used anywhere. Book lookup uses the free Google Books and Open Library 
 You create three accounts and two tokens. Everything else is automated: the database, the secrets, the tables and later upgrades.
 
 1. **Accounts (free):** [GitHub](https://github.com), [Vercel](https://vercel.com) (sign up with GitHub), [Neon](https://neon.tech) (sign up with GitHub).
-2. **Repository:** GitHub > New repository named `my-library`, keep it **Private**. Upload the contents of this folder to the `main` branch, including the hidden `.github` folder.
+2. **Repository:** GitHub > New repository (for example `endless-booksie`), keep it **Private**. The Vercel project, the database and your site address are all named after the repository. Upload the contents of this folder to the `main` branch, including the hidden `.github` folder.
 3. **Vercel token:** Vercel > Account Settings > Tokens > Create. Copy it.
 4. **Neon API key:** Neon console > your profile > API keys > Create. Copy it.
 5. **Repository secrets:** GitHub repo > Settings > Secrets and variables > Actions > New repository secret: `VERCEL_TOKEN`, `NEON_API_KEY`, and only if your Vercel account is a Team, `VERCEL_TEAM_ID`.
@@ -89,7 +89,7 @@ npm test && npm run test:e2e
 ```
 
 ## Troubleshooting
-- **Provision step fails:** check both secrets, and `VERCEL_TEAM_ID` for team accounts.
+- **Provision step fails:** check both secrets, and `VERCEL_TEAM_ID` for team accounts. If your Neon account has several organizations, the first one is used. Add a `NEON_ORG_ID` secret to choose another.
 - **Smoke test fails right after deploy:** re run once.
 - **Lookup finds nothing:** Google Books may be rate limited for a moment, Open Library is tried automatically, or use Add a book manually.
 - **Friend says the invite is invalid:** it was used, expired or revoked. Create another.
