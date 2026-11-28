@@ -19,10 +19,12 @@ export default function Nav() {
   }, [path]);
   const install = async e => { e.preventDefault(); if (ev) { ev.prompt(); await ev.userChoice; setEv(null); } else setHint(true); };
   const out = async () => { await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) }); location.href = '/login'; };
+  const on = h => (h === '/' ? path === '/' : path === h || path.startsWith(h + '/'));
+  const A = (href, label) => <Link href={href} aria-current={on(href) ? 'page' : undefined}>{label}</Link>;
   return (
     <>
       <header className="top"><b className="brand">My Library</b>
-        {path !== '/login' && <nav><Link href="/">To be read</Link><Link href="/shelf">Bookshelf</Link>{role === 'admin' && <Link href="/admin">Admin</Link>}<Link href="/account">Account</Link>
+        {path !== '/login' && <nav>{A('/', 'To be read')}{A('/shelf', 'Bookshelf')}{role === 'admin' && A('/admin', 'Admin')}{A('/account', 'Account')}
           {!standalone && (ev || ios) && <a href="#" onClick={install}>Install app</a>}
           <a href="#" onClick={e => { e.preventDefault(); out(); }}>Sign out</a></nav>}
       </header>
