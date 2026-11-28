@@ -60,36 +60,34 @@ jobs:
           if [ -n "${BYPASS:-}" ]; then H=(-H "x-vercel-protection-bypass: $BYPASS"); fi
 
           code() { curl -s -o /dev/null -w '%{http_code}' "${H[@]}" "$URL$1" || true; }
+          body() { curl -s "${H[@]}" "$URL$1" || true; }
+          dump() { echo "---- what $1 actually returned ----"; curl -si "${H[@]}" "$URL$1" | head -n 15 | cut -c1-200; echo "----"; }
 
           fail=0
-          check() {  # path expected
-            local got; got="$(code "$1")"
-            if [ "$got" = "$2" ]; then echo "ok    $1 -> $got"
-            else echo "FAIL  $1 -> $got (expected $2)"; fail=1; fi
+          # expect <path> <status> <text the body must contain>
+          expect() {
+            local got b; got="$(code "$1")"; b="$(body "$1")"
+            if [ "$got" = "$2" ] && printf '%s' "$b" | grep -q "$3"; then echo "ok    $1 -> $got"
+            else echo "FAIL  $1 -> $got (expected $2 containing: $3)"; dump "$1"; fail=1; fi
           }
 
-          # wait for the deployment to come up (max ~90s)
+          # wait until the APP itself answers (not just any 200), max ~90s
           for i in $(seq 1 18); do
-            [ "$(code /api/health)" = 200 ] && break
+            body /api/health | grep -q '"ok":true' && break
             echo "waiting for $URL/api/health ($i/18)..."
             sleep 5
           done
 
-          check /api/health 200
-          check /api/books 401
-          check /api/admin/stats 401        # admin API must be closed to the public
-          check /sw.js 200
-
-          if curl -sf "${H[@]}" "$URL/manifest.webmanifest" | grep -q standalone; then
-            echo "ok    manifest is installable"
-          else
-            echo "FAIL  manifest missing or not standalone"; fail=1
-          fi
+          expect /api/health 200 '"ok":true'
+          expect /api/books 401 'Not signed in'
+          expect /api/admin/stats 401 'Not signed in'      # admin API must be closed to the public
+          expect /manifest.webmanifest 200 'standalone'    # installable app manifest
+          expect /sw.js 200 'addEventListener'
 
           if curl -s -D - -o /dev/null "${H[@]}" "$URL/login" | grep -qi '^content-security-policy'; then
             echo "ok    CSP header present"
           else
-            echo "FAIL  CSP header missing on /login"; fail=1
+            echo "FAIL  CSP header missing on /login"; dump /login; fail=1
           fi
 
           if [ "$fail" -ne 0 ]; then
