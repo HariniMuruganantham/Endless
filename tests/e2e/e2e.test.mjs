@@ -167,3 +167,48 @@ test('shelf positions are saved in bulk, only for your own books, and validated'
   assert.equal((await post('nope', admin)).status, 400);
   assert.equal((await lay.POST(rq('/api/books/layout', 'POST', { items: [] }))).status, 401, 'needs a session');
 });
+
+test('photos can be saved on a book spine, a book cover, a poster, a polaroid and a photo frame', async () => {
+  const { readFileSync } = await import('node:fs');
+  const photo = 'data:image/jpeg;base64,' + readFileSync('tests/fixtures/photo.jpg').toString('base64');
+  const decorRoute = await imp('app/api/decor/route.js'), item = await imp('app/api/books/[id]/route.js');
+  const mine = await J(await books.GET(rq('/api/books', 'GET', null, admin))), id = mine[0].id;
+  assert.equal((await item.PATCH(rq('/x', 'PATCH', { cover_data: photo, layout: { mode: 'front', x: 8, y: 308 } }, admin), P(id))).status, 200);
+  assert.equal((await item.PATCH(rq('/x', 'PATCH', { spine_data: photo, layout: { mode: 'spine', x: 8, y: 308 } }, admin), P(id))).status, 200);
+  const b = (await J(await books.GET(rq('/api/books', 'GET', null, admin)))).find(x => x.id === id);
+  assert.equal(b.cover_data, photo); assert.equal(b.spine_data, photo);
+  for (const [i, kind] of ['poster', 'polaroid', 'frame'].entries())
+    assert.equal((await decorRoute.POST(rq('/api/decor', 'POST', { id: 'ph' + i, kind, x: 20, y: 300, z: 10, size: 1, img: photo }, admin))).status, 200, kind);
+  const dec = await J(await decorRoute.GET(rq('/api/decor', 'GET', null, admin)));
+  assert.equal(dec.filter(d => d.img === photo).length, 3);
+  const bad = await item.PATCH(rq('/x', 'PATCH', { cover_data: 'data:image/png;base64,AAAA' }, admin), P(id));
+  assert.equal(bad.status, 400); assert.ok((await J(bad)).error, 'a refused picture comes with a message the page can show');
+});
+
+test('authorization matrix: every API route refuses visitors without a session, and admin routes refuse normal users', async () => {
+  const { readdirSync, statSync } = await import('node:fs'), { join } = await import('node:path');
+  const walk = d => readdirSync(d).flatMap(f => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+  const files = walk('app/api').filter(f => f.endsWith('route.js')).sort();
+  const PUBLIC = ['app/api/auth/route.js', 'app/api/health/route.js'];
+  assert.ok(PUBLIC.every(f => files.includes(f)), 'public routes exist');
+  const eve = ck(await auth.POST(rq('/api/auth', 'POST', { action: 'register', email: 'eve@x.co', password: 'evepassword12' })));
+  let checked = 0, adminChecked = 0;
+  for (const f of files.filter(f => !PUBLIC.includes(f))) {
+    const m = await imp(f), url = '/' + f.replace(/^app\//, '').replace(/\/route\.js$/, '').replace('[id]', '1');
+    for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']) {
+      if (typeof m[method] !== 'function') continue;
+      const body = ['GET', 'DELETE'].includes(method) ? undefined : {};
+      assert.equal((await m[method](rq(url, method, body), P(1))).status, 401, `${method} ${url} must need a session`);
+      checked++;
+      if (f.includes('/admin/')) { assert.equal((await m[method](rq(url, method, body, eve), P(1))).status, 403, `${method} ${url} must be admin only`); adminChecked++; }
+    }
+  }
+  assert.ok(checked >= 15 && adminChecked >= 4, `checked ${checked} routes, ${adminChecked} admin`);
+});
+
+test('health reports the deployed version and nothing private', async () => {
+  const health = await imp('app/api/health/route.js');
+  const a = await J(await health.GET()); assert.deepEqual(a, { ok: true, version: 'dev' });
+  process.env.APP_VERSION = '0123456789abcdef'; const b = await J(await health.GET()); delete process.env.APP_VERSION;
+  assert.deepEqual(b, { ok: true, version: '0123456' });
+});

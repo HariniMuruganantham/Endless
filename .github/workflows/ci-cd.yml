@@ -8,28 +8,34 @@ concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-prog
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 20, cache: npm }
-      - run: npm ci
+      - run: npm ci --ignore-scripts   # dependencies cannot run install scripts in CI
       - name: Unit tests (validation, XSS, session)
         run: npm test
-      - name: Integration tests (real Postgres, multi user, admin, invites)
+      - name: Integration tests (real Postgres, sign up, admin, uploads, API authorization matrix)
         run: npm run test:e2e
       - name: Dependency audit
         run: npm run audit
       - name: Build
         run: npm run build
         env: { AUTH_SECRET: "ci-only-secret-ci-only-secret-ci-only-secret" }
+      - name: SBOM (CycloneDX, production dependencies)
+        run: npm sbom --sbom-format cyclonedx --omit dev > sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: sbom-cyclonedx, path: sbom.cdx.json, retention-days: 90 }
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   deploy:
     needs: verify
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     environment: production
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -37,8 +43,9 @@ jobs:
       NEON_ORG_ID: ${{ secrets.NEON_ORG_ID }}
       VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 20 }
       - name: Name the projects after the repository (lowercase)
         env: { REPO: "${{ github.event.repository.name }}" }
@@ -47,14 +54,15 @@ jobs:
         run: node scripts/bootstrap.mjs
       - name: Deploy (the build also migrates the schema)
         run: |
-          npm install -g vercel@latest
+          npm install -g vercel@68.0.0   # pinned CLI version, so a pipeline run never changes by itself
           vercel link --yes --project "$APP_NAME" --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
-          vercel deploy --prod --yes --token "$VERCEL_TOKEN" | tee url.txt
+          # APP_VERSION lets the smoke test prove the live site runs exactly this commit
+          vercel deploy --prod --yes --token "$VERCEL_TOKEN" --env APP_VERSION="$GITHUB_SHA" --meta githubCommitSha="$GITHUB_SHA" | tee url.txt
           echo "URL=$(tail -1 url.txt)" >> "$GITHUB_ENV"
       - name: Create the admin account and import the reading list
         env: { ADMIN_PASSWORD: "${{ secrets.ADMIN_PASSWORD }}" }
         run: |
-          npm ci
+          npm ci --ignore-scripts
           node scripts/seed-admin.mjs | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Smoke test
         env:
@@ -84,6 +92,7 @@ jobs:
           done
 
           expect /api/health 200 '"ok":true'
+          expect /api/health 200 "\"version\":\"${GITHUB_SHA::7}\""   # the live site runs exactly this commit
           expect /api/books 401 'Not signed in'
           expect /api/admin/stats 401 'Not signed in'      # admin API must be closed to the public
           expect /manifest.webmanifest 200 'standalone'    # installable app manifest
@@ -100,3 +109,11 @@ jobs:
             exit 1
           fi
           echo "Live and healthy at $URL" >> "$GITHUB_STEP_SUMMARY"
+      - name: DAST (OWASP ZAP baseline, passive scan of the live site)
+        continue-on-error: true   # findings are reported in the run, they do not block a release
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: ${{ env.URL }}
+          allow_issue_writing: false
+          fail_action: false
+          artifact_name: zap-baseline-report

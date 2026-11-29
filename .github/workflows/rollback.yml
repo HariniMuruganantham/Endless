@@ -1,0 +1,35 @@
+name: Rollback
+on:
+  workflow_dispatch:
+    inputs:
+      deployment: { description: "Deployment URL to restore. Leave empty to go back to the previous production deployment.", required: false }
+permissions: { contents: read }
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+      TARGET: ${{ inputs.deployment }}
+      REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 20 }
+      - name: Roll production back
+        run: |
+          REPO="${REPOSITORY#*/}"
+          export APP_NAME="$(echo "$REPO" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+          npm install -g vercel@68.0.0
+          vercel link --yes --project "$APP_NAME" --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
+          vercel rollback ${TARGET:+"$TARGET"} --token "$VERCEL_TOKEN" ${VERCEL_TEAM_ID:+--scope "$VERCEL_TEAM_ID"}
+          echo "Rolled production back (${TARGET:-previous deployment}). The database schema is not rolled back." >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the site is healthy again
+        env: { VERCEL_TOKEN: "${{ secrets.VERCEL_TOKEN }}" }
+        run: |
+          REPO="${REPOSITORY#*/}"
+          export APP_NAME="$(echo "$REPO" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+          node scripts/uptime.mjs | tee -a "$GITHUB_STEP_SUMMARY"

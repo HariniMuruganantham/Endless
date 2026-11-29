@@ -1,0 +1,8 @@
+# Every change needs a review from the owner. Pipeline and security files are listed explicitly so they are never missed.
+*                       @HariniMuruganantham
+/.github/               @HariniMuruganantham
+/scripts/               @HariniMuruganantham
+/lib/auth.js            @HariniMuruganantham
+/lib/session.js         @HariniMuruganantham
+/proxy.js               @HariniMuruganantham
+/next.config.mjs        @HariniMuruganantham

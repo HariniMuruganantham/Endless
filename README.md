@@ -36,6 +36,17 @@ Just send them the site address. They press **Create an account**, choose an ema
 
 The admin email cannot be registered through sign up, and nobody else can ever become admin.
 
+## DevOps and DevSecOps
+
+The project includes a full delivery pipeline. In short: every change runs tests, a dependency audit, a secret scan and CodeQL;
+actions are pinned to commit SHAs and checked by a test; deploys come only from `main` behind an approval gate; the deploy proves the
+live site runs the exact commit and is scanned with OWASP ZAP; an uptime workflow opens an issue when the site is down; a rollback workflow
+restores the previous deployment. Details, runbooks and the threat model:
+
+- [`docs/DEVOPS.md`](docs/DEVOPS.md): pipeline, controls, runbooks, settings to switch on
+- [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md): risks, controls, known gaps
+- [`SECURITY.md`](SECURITY.md): how to report a problem
+
 ## What the admin page shows
 - Users, active today, last 7 and 30 days, new sign ups, people who came back.
 - Books added and finished, reviews written, average rating, ratings given, popular decorations.

@@ -25,3 +25,5 @@ background:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' 
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes dust{0%{transform:translateY(0);opacity:0}30%{opacity:.9}100%{transform:translateY(-16px);opacity:0}}@keyframes shine2{0%,55%{transform:translateX(0) rotate(20deg)}100%{transform:translateX(220px) rotate(20deg)}}
 @keyframes dash{to{stroke-dashoffset:-64}}@keyframes eject{0%,8%{transform:translateY(-16px)}35%,85%{transform:translateY(6px)}100%{transform:translateY(-16px)}}@keyframes dv{0%,25%{opacity:0}75%,100%{opacity:1}}.dv{animation:dv 6s infinite}@keyframes fb{0%,88%,100%{opacity:0}91%{opacity:.95}}.fb{animation:fb 6s infinite}@keyframes note{0%{transform:translate(0,0);opacity:0}20%{opacity:1}100%{transform:translate(-10px,-18px);opacity:0}}.nt{animation:note 4s ease-out infinite}@keyframes tonearm{0%,100%{transform:rotate(-1.2deg)}50%{transform:rotate(1.2deg)}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+
+.note{max-width:940px;margin:6px auto;padding:8px 12px;border-radius:8px;background:#a33a3a;color:#fff;cursor:pointer;font-size:.95rem}

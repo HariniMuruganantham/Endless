@@ -14,14 +14,22 @@ const bookBg = (b, m) => {
   if (m === 'front' && b.cover_data) return `url(${b.cover_data}) center/cover`;
   return `linear-gradient(0deg,transparent 0 12px,${band} 12px 13px,transparent 13px calc(100% - 13px),${band} calc(100% - 13px) calc(100% - 12px),transparent calc(100% - 12px)),repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 2px,transparent 2px 4px),${col}`;
 };
-const shrink = (f, max, cb) => {
-  const img = new Image();
-  img.onload = () => { const c = document.createElement('canvas'), k = Math.min(1, max / Math.max(img.width, img.height)); c.width = img.width * k; c.height = img.height * k; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); cb(c.toDataURL('image/jpeg', 0.82)); URL.revokeObjectURL(img.src); };
-  img.src = URL.createObjectURL(f);
+// Reads the chosen photo, shrinks it and returns a small JPEG. Uses a data: address (always allowed), never a blob: one.
+const readImage = f => new Promise((res, rej) => {
+  const fr = new FileReader();
+  fr.onerror = () => rej(new Error('read'));
+  fr.onload = () => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('decode')); img.src = fr.result; };
+  fr.readAsDataURL(f);
+});
+const shrink = async (f, max) => {
+  const img = await readImage(f), k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height); // white behind see-through PNGs
+  return c.toDataURL('image/jpeg', 0.82);
 };
 
 export default function Shelf() {
-  const [books, setBooks] = useState([]), [deco, setDeco] = useState([]), [sel, setSel] = useState(null), [drag, setDrag] = useState(null), [view, setView] = useState(null), [ask, setAsk] = useState(null);
+  const [books, setBooks] = useState([]), [deco, setDeco] = useState([]), [sel, setSel] = useState(null), [drag, setDrag] = useState(null), [view, setView] = useState(null), [ask, setAsk] = useState(null), [msg, setMsg] = useState('');
   const fi = useRef(), fs = useRef(), fp = useRef(), pal = useRef(), saving = useRef(new Set());
   useEffect(() => {
     api('/api/books').then(b => setBooks(b.filter(x => x.status === 'finished'))); api('/api/decor').then(setDeco);
@@ -52,10 +60,15 @@ export default function Shelf() {
   const cur = items.find(i => i.key === sel);
   const others = id => laid.filter(o => o.id !== id);
 
-  const patchBook = (id, p) => { setBooks(bs => bs.map(b => b.id === id ? { ...b, ...p } : b)); api('/api/books/' + id, 'PATCH', p); };
+  const loadBooks = () => api('/api/books').then(b => setBooks(b.filter(x => x.status === 'finished')));
+  const loadDecor = () => api('/api/decor').then(setDeco);
+  const saved = (j, reload) => { if (j?.error) { setMsg(j.error); reload(); } };   // show why a save failed and go back to what is really saved
+  const lost = reload => () => { setMsg('Could not save. Check your connection and try again.'); reload(); };
+  const patchBook = (id, p) => { setBooks(bs => bs.map(b => b.id === id ? { ...b, ...p } : b)); return api('/api/books/' + id, 'PATCH', p).then(j => saved(j, loadBooks)).catch(lost(loadBooks)); };
   const putDecor = (d, p) => {
     const nd = { ...d, ...p }; setDeco(ds => ds.map(o => o.id === d.id ? nd : o));
-    const { img, ...rest } = nd; api('/api/decor', 'POST', { ...rest, ...(p.img !== undefined ? { img: p.img } : {}) }); // photo is only re-sent when it changes
+    const { img, ...rest } = nd; // photo is only re-sent when it changes
+    return api('/api/decor', 'POST', { ...rest, ...(p.img !== undefined ? { img: p.img } : {}) }).then(j => saved(j, loadDecor)).catch(lost(loadDecor));
   };
   const snapDecor = (it, x, y) => { // decorations may sit in front of or on top of books
     let best = null, bd = 30;
@@ -83,7 +96,10 @@ export default function Shelf() {
   };
   const removeBook = b => setAsk({ msg: `Remove "${b.title}" from your library?`, go: async () => { await api('/api/books/' + b.id, 'DELETE'); setBooks(bs => bs.filter(x => x.id !== b.id)); setSel(null); } });
   const mode = m => patchBook(cur.id, { layout: modeLayout(m) });
-  const onFile = (f, max, apply) => f && shrink(f, max, apply);
+  const onFile = async (input, max, apply) => { // pick a photo: shrink it, then save it
+    const f = input.files?.[0]; input.value = ''; if (!f) return; setMsg('');
+    try { apply(await shrink(f, max)); } catch { setMsg('That picture could not be read. Please choose a JPG or PNG photo.'); }
+  };
 
   return (
     <div id="shelf">
@@ -91,6 +107,7 @@ export default function Shelf() {
       <div className="pal" ref={pal} aria-label="Add decorations">
         {KINDS.map(k => <button key={k} title={k} aria-label={`Add ${k}`} onClick={() => addDecor(k)}>{k === 'lights' ? '✨' : <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: decor(k, 0) }} />}</button>)}
       </div>
+      {msg && <p className="note" role="alert" onClick={() => setMsg('')}>{msg} <small>(tap to dismiss)</small></p>}
       {books.length === 0 && <p style={{ textAlign: 'center' }}>Your shelf is empty. Finish a book on the To be read page and it will land here.</p>}
       {view && <div style={{ height: (H + 22) * scale, width: (W + SIDE) * scale, margin: '0 auto' }}>
         <div className="case" style={{ width: W + SIDE, height: H + 22, transform: `scale(${scale})` }} onPointerDown={e => e.target === e.currentTarget && setSel(null)}>
@@ -128,8 +145,8 @@ export default function Shelf() {
               <button onClick={() => { patchBook(cur.b.id, { status: 'tbr', layout: { mode: cur.mode || 'spine' } }); setBooks(bs => bs.filter(x => x.id !== cur.b.id)); setSel(null); }}>Back to TBR</button>
               <button style={{ background: '#e8a8a8' }} onClick={() => removeBook(cur.b)}>Remove</button>
             </div>
-            <input ref={fi} type="file" accept="image/*" hidden onChange={e => onFile(e.target.files[0], 260, u => patchBook(cur.b.id, { cover_data: u, layout: modeLayout('front') }))} />
-            <input ref={fs} type="file" accept="image/*" hidden onChange={e => onFile(e.target.files[0], 420, u => patchBook(cur.b.id, { spine_data: u, layout: modeLayout('spine') }))} />
+            <input ref={fi} type="file" accept="image/*" hidden onChange={e => onFile(e.target, 260, u => patchBook(cur.b.id, { cover_data: u, layout: modeLayout('front') }))} />
+            <input ref={fs} type="file" accept="image/*" hidden onChange={e => onFile(e.target, 420, u => patchBook(cur.b.id, { spine_data: u, layout: modeLayout('spine') }))} />
           </> : (<>
             {cur.d.kind === 'poster' && <div className="dr">{[0, 1, 2, 3, 4].map(i => (
               <button key={i} aria-label={`Poster design ${i + 1}`} onClick={() => putDecor(cur.d, { design: i, img: null })}
@@ -141,7 +158,7 @@ export default function Shelf() {
               <button onClick={() => putDecor(cur.d, { z: cur.d.z > 5 ? 1 : 10 })}>{cur.d.z > 5 ? 'Send behind books' : 'Bring in front'}</button>
               {['frame', 'polaroid', 'poster'].includes(cur.d.kind) && <><button onClick={() => fp.current.click()}>{cur.d.kind === 'poster' ? 'Use my own picture' : 'Upload photo'}</button>
                 {cur.d.kind === 'poster' && cur.d.img && <button onClick={() => putDecor(cur.d, { img: null })}>Remove my picture</button>}
-                <input ref={fp} type="file" accept="image/*" hidden onChange={e => onFile(e.target.files[0], 380, u => putDecor(cur.d, { img: u }))} /></>}
+                <input ref={fp} type="file" accept="image/*" hidden onChange={e => onFile(e.target, 380, u => putDecor(cur.d, { img: u }))} /></>}
               <button style={{ background: '#e8a8a8' }} onClick={() => { setDeco(ds => ds.filter(o => o.id !== cur.d.id)); api('/api/decor?id=' + cur.d.id, 'DELETE'); setSel(null); }}>Remove</button>
             </div></>)}
         </div>)}

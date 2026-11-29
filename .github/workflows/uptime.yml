@@ -1,0 +1,44 @@
+name: Uptime
+on:
+  schedule: [{ cron: "*/30 * * * *" }]
+  workflow_dispatch:
+permissions: { contents: read, issues: write }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      REPOSITORY: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 20 }
+      - name: Check the live site
+        id: check
+        continue-on-error: true
+        run: |
+          REPO="${REPOSITORY#*/}"
+          export APP_NAME="$(echo "$REPO" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+          node scripts/uptime.mjs | tee result.txt
+      - name: Open an incident issue, or close it when the site is back
+        env: { OUTCOME: "${{ steps.check.outcome }}" }
+        run: |
+          gh label create uptime --color B60205 --description "Live site health alerts" 2>/dev/null || true
+          open="$(gh issue list --label uptime --state open --json number --jq '.[0].number // empty')"
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [ "$OUTCOME" = "failure" ]; then
+            body="The live site failed its health check at $now.
+
+          $(cat result.txt 2>/dev/null)
+
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          Runbook: docs/DEVOPS.md (Runbooks: the site is down)"
+            if [ -z "$open" ]; then gh issue create --title "Site is down" --label uptime --body "$body"; else gh issue comment "$open" --body "$body"; fi
+            exit 1
+          fi
+          if [ -n "$open" ]; then gh issue close "$open" --comment "The site is healthy again ($now)."; fi
